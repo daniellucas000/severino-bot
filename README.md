@@ -7,10 +7,10 @@ Bot utilitário para Discord, feito com NestJS, Necord e TypeScript. O projeto t
 Em desenvolvimento. Disponível hoje:
 
 - `/ping`: verifica se o bot está online.
+- Gerenciamento de links (`/link`)
 
 ## Planejado
 
-- Gerenciamento de links (`/link`)
 - Lembretes (`/lembrete`)
 - Deploy na AWS, Docker e Terraform
 - Música (etapa posterior)
