@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { IntentsBitField } from 'discord.js';
 import { NecordModule } from 'necord';
 import { AppCommands } from './app.commands.js';
+import { LinksModule } from './links/links.module.js';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { AppCommands } from './app.commands.js';
         development: [config.getOrThrow<string>('DISCORD_GUILD_ID')],
       }),
     }),
+    LinksModule,
   ],
   providers: [AppCommands],
 })
