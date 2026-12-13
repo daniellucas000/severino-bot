@@ -4,6 +4,7 @@ import { IntentsBitField } from 'discord.js';
 import { NecordModule } from 'necord';
 import { AppCommands } from './app.commands.js';
 import { LinksModule } from './links/links.module.js';
+import { MusicModule } from './music/music.module.js';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { LinksModule } from './links/links.module.js';
       }),
     }),
     LinksModule,
+    MusicModule,
   ],
   providers: [AppCommands],
 })
