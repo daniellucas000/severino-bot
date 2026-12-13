@@ -12,7 +12,10 @@ import { LinksModule } from './links/links.module.js';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         token: config.getOrThrow<string>('DISCORD_TOKEN'),
-        intents: [IntentsBitField.Flags.Guilds],
+        intents: [
+          IntentsBitField.Flags.Guilds,
+          IntentsBitField.Flags.GuildVoiceStates,
+        ],
         development: [config.getOrThrow<string>('DISCORD_GUILD_ID')],
       }),
     }),
