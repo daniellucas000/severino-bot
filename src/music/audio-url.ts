@@ -1,5 +1,4 @@
-import { isIP } from 'node:net';
-import { ErroDeMusica } from './music.errors.js';
+import { MusicError } from './music.errors.js';
 
 const YOUTUBE_HOSTS = new Set([
   'youtube.com',
@@ -10,36 +9,38 @@ const YOUTUBE_HOSTS = new Set([
   'www.youtu.be',
 ]);
 
-export function validarUrlDeAudio(text: string): URL {
+export function validateYouTubeUrl(value: string): URL {
   let url: URL;
 
   try {
-    url = new URL(text);
+    url = new URL(value);
   } catch {
-    throw new ErroDeMusica('Link inválido.');
+    throw new MusicError('Link inválido.');
   }
 
   if (url.protocol !== 'https:') {
-    throw new ErroDeMusica('Use um link https.');
+    throw new MusicError('Utilize um link HTTPS do YouTube.');
   }
 
-  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const hostname = url.hostname.toLowerCase();
 
-  if (host === 'localhost' || host.endsWith('.localhost') || isIP(host) !== 0) {
-    throw new ErroDeMusica('Use o endereço com nome de domínio, não um IP.');
+  if (!YOUTUBE_HOSTS.has(hostname) || url.username || url.password) {
+    throw new MusicError('Envie um link válido do YouTube.');
+  }
+
+  const isShortUrl = hostname === 'youtu.be' || hostname === 'www.youtu.be';
+
+  const hasVideoId = isShortUrl
+    ? url.pathname.split('/').filter(Boolean).length === 1
+    : url.pathname === '/watch'
+      ? Boolean(url.searchParams.get('v'))
+      : /^\/(shorts|live|embed)\/[^/]+\/?$/.test(url.pathname);
+
+  if (!hasVideoId) {
+    throw new MusicError(
+      'O link não corresponde a um vídeo válido do YouTube.',
+    );
   }
 
   return url;
-}
-
-export function isYouTubeUrl(url: URL): boolean {
-  return YOUTUBE_HOSTS.has(url.hostname.toLowerCase());
-}
-
-export function tituloPadrao(url: URL): string {
-  const fileName = decodeURIComponent(
-    url.pathname.split('/').filter(Boolean).pop() ?? '',
-  );
-
-  return (fileName || url.hostname).slice(0, 80);
 }

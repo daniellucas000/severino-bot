@@ -8,19 +8,20 @@ import {
   createCommandGroupDecorator,
 } from 'necord';
 import type { SlashCommandContext } from 'necord';
-import { tituloPadrao, validarUrlDeAudio } from './audio-url.js';
-import { ErroDeMusica } from './music.errors.js';
+import { validateYouTubeUrl } from './audio-url.js';
+import { MusicError } from './music.errors.js';
 import { MusicService } from './music.service.js';
+import { YouTubeService } from './youtube.service.js';
 
 const MusicCommand = createCommandGroupDecorator({
   name: 'musica',
-  description: 'Toca áudio no canal de voz',
+  description: 'Toca músicas do YouTube',
 });
 
 export class PlayTrackDto {
   @StringOption({
     name: 'url',
-    description: 'Link https de um áudio ou rádio que você pode usar',
+    description: 'Link de um vídeo do YouTube',
     required: true,
     max_length: 300,
   })
@@ -38,9 +39,15 @@ export class PlayTrackDto {
 @Injectable()
 @MusicCommand()
 export class MusicCommands {
-  constructor(private readonly musicService: MusicService) {}
+  constructor(
+    private readonly musicService: MusicService,
+    private readonly youtubeService: YouTubeService,
+  ) {}
 
-  @Subcommand({ name: 'tocar', description: 'Toca ou enfileira um áudio' })
+  @Subcommand({
+    name: 'tocar',
+    description: 'Toca ou enfileira uma música do YouTube',
+  })
   async play(
     @Context() [interaction]: SlashCommandContext,
     @Options() dto: PlayTrackDto,
@@ -67,8 +74,11 @@ export class MusicCommands {
     await interaction.deferReply();
 
     try {
-      const url = validarUrlDeAudio(dto.url);
-      const title = dto.title?.trim() || tituloPadrao(url);
+      const url = validateYouTubeUrl(dto.url);
+
+      const metadata = await this.youtubeService.getTrackInfo(url.href);
+
+      const title = (dto.title?.trim() || metadata.title).slice(0, 80);
 
       const result = await this.musicService.play(voiceChannel, {
         url: url.href,
@@ -85,7 +95,7 @@ export class MusicCommands {
       });
     } catch (error) {
       const message =
-        error instanceof ErroDeMusica
+        error instanceof MusicError
           ? error.message
           : 'Algo deu errado ao tocar.';
 
@@ -126,7 +136,10 @@ export class MusicCommands {
     });
   }
 
-  @Subcommand({ name: 'pular', description: 'Pula a música atual' })
+  @Subcommand({
+    name: 'pular',
+    description: 'Pula a música atual',
+  })
   async skip(@Context() [interaction]: SlashCommandContext) {
     const rejection = this.requireSameChannel(interaction);
 
@@ -163,7 +176,6 @@ export class MusicCommands {
     return interaction.reply('Saí do canal de voz.');
   }
 
-  /** Retorna uma mensagem de recusa caso o usuário não esteja no canal do bot. */
   private requireSameChannel(
     interaction: SlashCommandContext[0],
   ): string | null {
