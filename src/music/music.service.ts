@@ -28,11 +28,15 @@ interface GuildQueue {
 
 const MAX_QUEUE_SIZE = 20;
 const INACTIVITY_TIMEOUT_MS = 2 * 60_000;
+const CONNECTION_TIMEOUT_MS = 20_000;
+const RECONNECTION_TIMEOUT_MS = 5_000;
 
 @Injectable()
 export class MusicService implements OnModuleDestroy {
   private readonly logger = new Logger(MusicService.name);
+
   private readonly guilds = new Map<string, GuildQueue>();
+  private readonly pendingConnections = new Map<string, Promise<GuildQueue>>();
 
   constructor(private readonly youtubeService: YouTubeService) {}
 
@@ -41,6 +45,7 @@ export class MusicService implements OnModuleDestroy {
     track: Track,
   ): Promise<'playing' | 'queued'> {
     const guildId = channel.guild.id;
+
     let guildQueue = this.guilds.get(guildId);
 
     if (guildQueue && guildQueue.channelId !== channel.id) {
@@ -49,17 +54,31 @@ export class MusicService implements OnModuleDestroy {
       );
     }
 
-    if (guildQueue && guildQueue.queue.length >= MAX_QUEUE_SIZE) {
+    if (!guildQueue) {
+      guildQueue = await this.getOrCreateGuildQueue(channel);
+    }
+
+    if (guildQueue.channelId !== channel.id) {
+      throw new MusicError(
+        'O bot já está tocando em outro canal de voz deste servidor.',
+      );
+    }
+
+    if (guildQueue.queue.length >= MAX_QUEUE_SIZE) {
       throw new MusicError(
         `A fila está cheia (máximo de ${MAX_QUEUE_SIZE} músicas).`,
       );
     }
 
-    guildQueue ??= await this.joinChannel(channel);
+    clearTimeout(guildQueue.inactivityTimer);
+    guildQueue.inactivityTimer = undefined;
 
     guildQueue.queue.push(track);
 
-    if (!guildQueue.currentTrack) {
+    if (
+      !guildQueue.currentTrack &&
+      guildQueue.player.state.status === AudioPlayerStatus.Idle
+    ) {
       this.playNext(guildId);
       return 'playing';
     }
@@ -74,9 +93,7 @@ export class MusicService implements OnModuleDestroy {
       return false;
     }
 
-    guildQueue.player.stop(true);
-
-    return true;
+    return guildQueue.player.stop(true);
   }
 
   getQueue(guildId: string): {
@@ -107,6 +124,8 @@ export class MusicService implements OnModuleDestroy {
     clearTimeout(guildQueue.inactivityTimer);
 
     guildQueue.queue.length = 0;
+    guildQueue.currentTrack = undefined;
+
     guildQueue.player.stop(true);
 
     if (
@@ -115,12 +134,52 @@ export class MusicService implements OnModuleDestroy {
       guildQueue.connection.destroy();
     }
 
+    this.logger.log(`Fila encerrada no servidor ${guildId}.`);
+
     return true;
   }
 
   onModuleDestroy(): void {
     for (const guildId of [...this.guilds.keys()]) {
       this.stop(guildId);
+    }
+  }
+
+  private async getOrCreateGuildQueue(
+    channel: VoiceBasedChannel,
+  ): Promise<GuildQueue> {
+    const guildId = channel.guild.id;
+
+    const existingQueue = this.guilds.get(guildId);
+
+    if (existingQueue) {
+      return existingQueue;
+    }
+
+    const pendingConnection = this.pendingConnections.get(guildId);
+
+    if (pendingConnection) {
+      const guildQueue = await pendingConnection;
+
+      if (guildQueue.channelId !== channel.id) {
+        throw new MusicError(
+          'O bot já está entrando em outro canal de voz deste servidor.',
+        );
+      }
+
+      return guildQueue;
+    }
+
+    const connectionPromise = this.joinChannel(channel);
+
+    this.pendingConnections.set(guildId, connectionPromise);
+
+    try {
+      return await connectionPromise;
+    } finally {
+      if (this.pendingConnections.get(guildId) === connectionPromise) {
+        this.pendingConnections.delete(guildId);
+      }
     }
   }
 
@@ -135,9 +194,23 @@ export class MusicService implements OnModuleDestroy {
     });
 
     try {
-      await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
-    } catch {
-      connection.destroy();
+      await entersState(
+        connection,
+        VoiceConnectionStatus.Ready,
+        CONNECTION_TIMEOUT_MS,
+      );
+
+      if (connection.state.status !== VoiceConnectionStatus.Ready) {
+        throw new MusicError('A conexão com o canal de voz foi interrompida.');
+      }
+    } catch (error) {
+      if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
+
+      if (error instanceof MusicError) {
+        throw error;
+      }
 
       throw new MusicError('Não consegui entrar no canal de voz.');
     }
@@ -156,25 +229,62 @@ export class MusicService implements OnModuleDestroy {
     this.guilds.set(guildId, guildQueue);
 
     player.on(AudioPlayerStatus.Idle, () => {
+      if (this.guilds.get(guildId) !== guildQueue) {
+        return;
+      }
+
+      guildQueue.currentTrack = undefined;
+
       this.playNext(guildId);
     });
 
     player.on('error', (error) => {
       this.logger.error(
-        `Falha ao tocar ${guildQueue.currentTrack?.title}: ${error.message}`,
+        `Falha ao reproduzir ${guildQueue.currentTrack?.title}: ${error.message}`,
+        error.stack,
       );
+
+      if (this.guilds.get(guildId) !== guildQueue) {
+        return;
+      }
+
+      guildQueue.currentTrack = undefined;
+
+      this.playNext(guildId);
     });
 
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
       try {
-        await Promise.race([
-          entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
-          entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
-        ]);
+        await entersState(
+          connection,
+          VoiceConnectionStatus.Signalling,
+          RECONNECTION_TIMEOUT_MS,
+        );
       } catch {
+        try {
+          await entersState(
+            connection,
+            VoiceConnectionStatus.Connecting,
+            RECONNECTION_TIMEOUT_MS,
+          );
+        } catch {
+          this.stop(guildId);
+        }
+      }
+    });
+
+    connection.on('stateChange', (_, newState) => {
+      if (
+        newState.status === VoiceConnectionStatus.Destroyed &&
+        this.guilds.get(guildId) === guildQueue
+      ) {
         this.stop(guildId);
       }
     });
+
+    this.logger.log(
+      `Conectado ao canal ${channel.name} no servidor ${guildId}.`,
+    );
 
     return guildQueue;
   }
@@ -187,24 +297,28 @@ export class MusicService implements OnModuleDestroy {
     }
 
     clearTimeout(guildQueue.inactivityTimer);
+    guildQueue.inactivityTimer = undefined;
 
     const track = guildQueue.queue.shift();
 
-    guildQueue.currentTrack = track;
-
     if (!track) {
-      guildQueue.inactivityTimer = setTimeout(
-        () => this.stop(guildId),
-        INACTIVITY_TIMEOUT_MS,
-      );
+      guildQueue.currentTrack = undefined;
+
+      guildQueue.inactivityTimer = setTimeout(() => {
+        this.stop(guildId);
+      }, INACTIVITY_TIMEOUT_MS);
 
       return;
     }
+
+    guildQueue.currentTrack = track;
 
     try {
       const resource = this.youtubeService.createAudioResource(track.url);
 
       guildQueue.player.play(resource);
+
+      this.logger.log(`Reproduzindo: ${track.title}`);
     } catch (error) {
       this.logger.error(
         `Não consegui iniciar ${track.title}: ${String(error)}`,
